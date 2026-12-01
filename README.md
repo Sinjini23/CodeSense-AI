@@ -51,38 +51,7 @@ CodeSense AI is an AI-assisted developer tool designed to help developers identi
 | ESLint | Code-quality tooling |
 | pnpm | Package management |
 
-##  Architecture
 
-CodeSense AI uses a frontend-backend architecture.
-
-```text
-┌──────────────────────────────┐
-│       React Frontend         │
-│                              │
-│  Dashboard                   │
-│  Code Editor                 │
-│  AI Review Findings          │
-│  Mock Interview              │
-└──────────────┬───────────────┘
-               │ HTTP API
-               ▼
-┌──────────────────────────────┐
-│       Express Backend        │
-│                              │
-│  Static Analysis             │
-│  AI Review Service           │
-│  Mock Interview Service      │
-└──────────────┬───────────────┘
-               │
-               ▼
-┌──────────────────────────────┐
-│       Google Gemini API      │
-│                              │
-│  Code Review                 │
-│  Question Generation         │
-│  AI-Generated Feedback       │
-└──────────────────────────────┘
-```
 
 ##  Getting Started
 
@@ -92,4 +61,4 @@ Make sure you have the following installed:
 
 - Node.js
 - pnpm
-- A
+  
