@@ -1,39 +1,105 @@
 
-import { GoogleGenAI } from "@google/genai";
+import 'dotenv/config'
 
-const ai = new GoogleGenAI({
-  apiKey: process.env.GEMINI_API_KEY,
-});
+const apiKey = process.env.GEP_API_KEY
+const baseUrl = (
+  process.env.GEP_BASE_URL ??
+  'https://openai.generative.engine.capgemini.com/v1'
+).replace(/\/+$/, '')
+const model = process.env.GEP_MODEL ?? 'amazon.nova-pro-v1:0'
+
+if (!apiKey) {
+  throw new Error(
+    'GEP_API_KEY is missing. Add it to your project-root .env file.',
+  )
+}
 
 export interface InterviewQuestion {
-  question: string;
-  expectedTopics: string[];
+  question: string
+  expectedTopics: string[]
 }
 
 export interface InterviewEvaluation {
-  score: number;
-  feedback: string;
-  strengths: string[];
-  improvements: string[];
-  modelAnswer: string;
+  score: number
+  feedback: string
+  strengths: string[]
+  improvements: string[]
+  modelAnswer: string
 }
 
-const MODEL = "gemini-3.5-flash-lite";
-
 async function generateJSON<T>(prompt: string): Promise<T> {
-  const response = await ai.models.generateContent({
-    model: MODEL,
-    contents: prompt,
-    config: {
-      responseMimeType: "application/json",
+  const response = await fetch(`${baseUrl}/chat/completions`, {
+    method: 'POST',
+    headers: {
+      Authorization: `Bearer ${apiKey}`,
+      'Content-Type': 'application/json',
+      Accept: 'application/json',
     },
-  });
+    body: JSON.stringify({
+      model,
+      messages: [
+        {
+          role: 'system',
+          content:
+            'You are an expert technical interviewer. Follow the user instructions and return only valid JSON without Markdown fences.',
+        },
+        {
+          role: 'user',
+          content: prompt,
+        },
+      ],
+      temperature: 0.2,
+      max_tokens: 2000,
+      stream: false,
+    }),
+  })
 
-  if (!response.text) {
-    throw new Error("The AI returned an empty response.");
+  if (!response.ok) {
+    const errorBody = await response.text()
+    throw new Error(
+      `GEP interview request failed (${response.status}): ${errorBody.slice(0, 500)}`,
+    )
   }
 
-  return JSON.parse(response.text) as T;
+  const result: unknown = await response.json()
+
+  if (
+    typeof result !== 'object' ||
+    result === null ||
+    !('choices' in result) ||
+    !Array.isArray(result.choices)
+  ) {
+    throw new Error('GEP returned an invalid chat completion response.')
+  }
+
+  const firstChoice: unknown = result.choices[0]
+
+  if (
+    typeof firstChoice !== 'object' ||
+    firstChoice === null ||
+    !('message' in firstChoice) ||
+    typeof firstChoice.message !== 'object' ||
+    firstChoice.message === null ||
+    !('content' in firstChoice.message) ||
+    typeof firstChoice.message.content !== 'string'
+  ) {
+    throw new Error('GEP returned an empty or invalid response.')
+  }
+
+  const text = firstChoice.message.content
+    .replace(/^```(?:json)?\s*/i, '')
+    .replace(/\s*```$/, '')
+    .trim()
+
+  if (!text) {
+    throw new Error('GEP returned an empty response.')
+  }
+
+  try {
+    return JSON.parse(text) as T
+  } catch {
+    throw new Error('GEP returned invalid JSON for the interview request.')
+  }
 }
 
 export async function generateInterviewQuestion(
@@ -55,9 +121,19 @@ Return only JSON with this structure:
   "question": "The interview question",
   "expectedTopics": ["concept 1", "concept 2"]
 }
-`;
+`
 
-  return generateJSON<InterviewQuestion>(prompt);
+  const result = await generateJSON<InterviewQuestion>(prompt)
+
+  if (
+    typeof result.question !== 'string' ||
+    !Array.isArray(result.expectedTopics) ||
+    !result.expectedTopics.every((item) => typeof item === 'string')
+  ) {
+    throw new Error('GEP returned an invalid interview question.')
+  }
+
+  return result
 }
 
 export async function evaluateInterviewAnswer(
@@ -86,22 +162,25 @@ Return only JSON with this structure:
   "improvements": ["improvement 1"],
   "modelAnswer": "A strong example answer"
 }
-`;
+`
 
-  const result = await generateJSON<InterviewEvaluation>(prompt);
+  const result = await generateJSON<InterviewEvaluation>(prompt)
 
   if (
-    typeof result.score !== "number" ||
+    typeof result.score !== 'number' ||
     !Number.isFinite(result.score) ||
     result.score < 0 ||
     result.score > 100 ||
-    typeof result.feedback !== "string" ||
+    typeof result.feedback !== 'string' ||
     !Array.isArray(result.strengths) ||
+    !result.strengths.every((item) => typeof item === 'string') ||
     !Array.isArray(result.improvements) ||
-    typeof result.modelAnswer !== "string"
+    !result.improvements.every((item) => typeof item === 'string') ||
+    typeof result.modelAnswer !== 'string'
   ) {
-    throw new Error("The AI returned an invalid interview evaluation.");
+    throw new Error('GEP returned an invalid interview evaluation.')
   }
 
-  return result;
+  return result
 }
+

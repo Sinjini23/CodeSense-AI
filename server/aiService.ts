@@ -1,16 +1,18 @@
 
 import 'dotenv/config'
-import { GoogleGenAI } from '@google/genai'
 
-const apiKey = process.env.GEMINI_API_KEY
+const apiKey = process.env.GEP_API_KEY
+const baseUrl = (
+  process.env.GEP_BASE_URL ??
+  'https://openai.generative.engine.capgemini.com/v1'
+).replace(/\/+$/, '')
+const model = process.env.GEP_MODEL ?? 'amazon.nova-pro-v1:0'
 
 if (!apiKey) {
-    throw new Error(
-        'GEMINI_API_KEY is missing. Add it to your project-root .env file.',
-    )
+  throw new Error(
+    'GEP_API_KEY is missing. Add it to your project-root .env file.',
+  )
 }
-
-const ai = new GoogleGenAI({ apiKey })
 
 export interface AIReviewFinding {
   category: 'bug' | 'quality' | 'security' | 'performance'
@@ -23,13 +25,12 @@ export interface AIReviewFinding {
 }
 
 export async function reviewCodeWithAI(
-    code: string,
-    language: string,
+  code: string,
+  language: string,
 ): Promise<AIReviewFinding[]> {
-    const startTime = Date.now()
-    const response = await ai.models.generateContent({
-        model: 'gemini-3.5-flash-lite',
-       contents: `
+  const startTime = Date.now()
+
+  const prompt = `
 You are an experienced software engineer performing a careful code review.
 
 Analyze the submitted ${language} code for:
@@ -105,28 +106,140 @@ Review the following code:
 \`\`\`${language}
 ${code}
 \`\`\`
-`,
-    })
-    console.log(
-        `Gemini response time: ${Date.now() - startTime}ms`,
+`
+
+  const response = await fetch(`${baseUrl}/chat/completions`, {
+    method: 'POST',
+    headers: {
+      Authorization: `Bearer ${apiKey}`,
+      'Content-Type': 'application/json',
+      Accept: 'application/json',
+    },
+    body: JSON.stringify({
+      model,
+      messages: [
+        {
+          role: 'system',
+          content:
+            'You are an experienced software engineer performing code reviews. Follow the user instructions exactly and return only the requested JSON.',
+        },
+        {
+          role: 'user',
+          content: prompt,
+        },
+      ],
+      temperature: 0.2,
+      max_tokens: 4000,
+      stream: false,
+    }),
+  })
+
+  console.log(`GEP response time: ${Date.now() - startTime}ms`)
+
+  if (!response.ok) {
+    const errorBody = await response.text()
+
+    throw new Error(
+      `GEP API request failed (${response.status}): ${errorBody.slice(0, 500)}`,
     )
+  }
 
-    const text = response.text
+const responseBody = await response.text()
 
-    if (!text) {
-        throw new Error('Gemini returned an empty response.')
+console.log('GEP HTTP status:', response.status)
+console.log('GEP content type:', response.headers.get('content-type'))
+console.log('GEP response preview:', responseBody.slice(0, 500))
+
+let result: unknown
+
+try {
+  result = JSON.parse(responseBody)
+} catch {
+  throw new Error(
+    `GEP returned non-JSON content (HTTP ${response.status}): ${responseBody.slice(0, 200)}`,
+  )
+}
+  if (
+    typeof result !== 'object' ||
+    result === null ||
+    !('choices' in result) ||
+    !Array.isArray(result.choices)
+  ) {
+    throw new Error('GEP returned an invalid chat completion response.')
+  }
+
+  const firstChoice: unknown = result.choices[0]
+
+  if (
+    typeof firstChoice !== 'object' ||
+    firstChoice === null ||
+    !('message' in firstChoice) ||
+    typeof firstChoice.message !== 'object' ||
+    firstChoice.message === null ||
+    !('content' in firstChoice.message) ||
+    typeof firstChoice.message.content !== 'string'
+  ) {
+    throw new Error('GEP returned an empty or invalid review response.')
+  }
+
+  const text = firstChoice.message.content
+
+  if (!text.trim()) {
+    throw new Error('GEP returned an empty review response.')
+  }
+
+  const jsonText = text
+    .replace(/^```(?:json)?\s*/i, '')
+    .replace(/\s*```$/, '')
+    .trim()
+
+  let parsed: unknown
+
+  try {
+    parsed = JSON.parse(jsonText)
+  } catch {
+    throw new Error(
+      'GEP returned invalid JSON. Try the review again or adjust the prompt.',
+    )
+  }
+
+  if (!Array.isArray(parsed)) {
+    throw new Error('GEP returned an invalid review format.')
+  }
+
+  const validCategories = ['bug', 'quality', 'security', 'performance']
+  const validSeverities = ['error', 'warning', 'info']
+
+  for (const finding of parsed) {
+    if (
+      typeof finding !== 'object' ||
+      finding === null ||
+      !('category' in finding) ||
+      !validCategories.includes(String(finding.category)) ||
+      !('severity' in finding) ||
+      !validSeverities.includes(String(finding.severity)) ||
+      !('message' in finding) ||
+      typeof finding.message !== 'string' ||
+      !('explanation' in finding) ||
+      typeof finding.explanation !== 'string' ||
+      !('suggestedFix' in finding) ||
+      typeof finding.suggestedFix !== 'string' ||
+      !('originalCode' in finding) ||
+      !(
+        typeof finding.originalCode === 'string' ||
+        finding.originalCode === null
+      ) ||
+      !('suggestedCode' in finding) ||
+      !(
+        typeof finding.suggestedCode === 'string' ||
+        finding.suggestedCode === null
+      )
+    ) {
+      throw new Error(
+        'GEP returned a finding that does not match the expected review schema.',
+      )
     }
+  }
 
-    const jsonText = text
-        .replace(/^```(?:json)?\s*/i, '')
-        .replace(/\s*```$/, '')
-        .trim()
-
-    const parsed: unknown = JSON.parse(jsonText)
-
-    if (!Array.isArray(parsed)) {
-        throw new Error('Gemini returned an invalid review format.')
-    }
-
-    return parsed as AIReviewFinding[]
+  return parsed as AIReviewFinding[]
 }
